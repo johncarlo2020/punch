@@ -29,10 +29,14 @@ export interface PoseFrame {
   confidence: number;
   rawLandmarks: readonly NormalizedLandmark[];
   keypoints: PoseKeypoints;
+  fists: {
+    left: boolean;
+    right: boolean;
+  };
 }
 
 export type PunchHand = "left" | "right";
-export type PunchType = "jab" | "cross" | "left_hook" | "right_hook";
+export type PunchType = "punch";
 export type PunchState = "IDLE" | "START" | "EXTENDING" | "FULL_EXTENSION" | "RETRACTING";
 export type MovementDirection = "LEFT" | "RIGHT" | "STILL";
 

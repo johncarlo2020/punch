@@ -1,6 +1,4 @@
-import { AngleMath } from "./utils/angles";
 import { Math2D } from "./utils/math";
-import { PunchClassifier } from "./PunchClassifier";
 import { PoseHistory } from "./PoseHistory";
 import { VelocityFilter, type VelocityFrame } from "./VelocityFilter";
 import type {
@@ -43,6 +41,8 @@ interface HandTrackerState {
   distanceFromShoulder: number;
   direction: MovementDirection;
   previousWristZ: number;
+  previousTimestampMs: number;
+  lastFistTimestampMs: number;
   depthVelocity: number;
   peakExtension: number;
 }
@@ -54,8 +54,6 @@ interface SmoothedJoint {
 }
 
 export class PunchTracker {
-  private readonly classifier = new PunchClassifier();
-
   private readonly poseHistory = new PoseHistory(10);
 
   private readonly config: TrackerConfig = {
@@ -68,7 +66,7 @@ export class PunchTracker {
     extensionReferenceDistance: 1.15,
     extensionThreshold: 0.6,
     minimumExtensionThreshold: 0.42,
-    elbowAngleThreshold: 125,
+    elbowAngleThreshold: 140,
     minimumShoulderWidth: 0.12,
   };
 
@@ -150,7 +148,7 @@ export class PunchTracker {
     return {
       hand,
       state: "IDLE",
-      filter: new VelocityFilter(5),
+      filter: new VelocityFilter(3),
       frame: {
         point: { x: 0, y: 0, timestampMs: 0 },
         velocity: { x: 0, y: 0 },
@@ -159,11 +157,13 @@ export class PunchTracker {
       previousDistanceFromShoulder: 0,
       previousElbowAngle: 0,
       countedThisCycle: false,
-      lastType: hand === "left" ? "jab" : "cross",
+      lastType: "punch",
       extension: 0,
       distanceFromShoulder: 0,
       direction: "STILL",
       previousWristZ: 0,
+      previousTimestampMs: 0,
+      lastFistTimestampMs: 0,
       depthVelocity: 0,
       peakExtension: 0,
     };
@@ -171,7 +171,7 @@ export class PunchTracker {
 
   // The state machine ensures one count per extension/retraction cycle even when the wrist oscillates.
   private updateHand(frame: PoseFrame, handState: HandTrackerState, recentFrames: PoseFrame[]): void {
-    const smoothingWindow = recentFrames.slice(-3);
+    const smoothingWindow = recentFrames.slice(-2);
     const wrist = this.averageJoint(smoothingWindow, handState.hand, "wrist");
     const elbow = this.averageJoint(smoothingWindow, handState.hand, "elbow");
     const shoulder = this.averageJoint(smoothingWindow, handState.hand, "shoulder");
@@ -180,15 +180,18 @@ export class PunchTracker {
     handState.filter.update(wrist.x, wrist.y, frame.timestampMs, handState.frame);
     handState.filter.fillTrail(handState.trail);
 
-    const elbowAngle = AngleMath.angleAtJoint(shoulder, elbow, wrist);
-    const elbowOpeningDelta = elbowAngle - handState.previousElbowAngle;
+    const elbowAngle = this.angleAtJoint3d(shoulder, elbow, wrist);
     handState.previousElbowAngle = elbowAngle;
 
     // Wrist depth change helps separate hooks from straight punches using only pose landmarks.
-    handState.depthVelocity = wrist.z - handState.previousWristZ;
+    const deltaTimeMs = Math.max(frame.timestampMs - handState.previousTimestampMs, 1);
+    handState.depthVelocity = handState.previousTimestampMs === 0
+      ? 0
+      : ((wrist.z - handState.previousWristZ) / deltaTimeMs) * 16.67;
     handState.previousWristZ = wrist.z;
+    handState.previousTimestampMs = frame.timestampMs;
 
-    const distanceFromShoulder = Math2D.distance(wrist, shoulder) / shoulderWidth;
+    const distanceFromShoulder = this.distance3d(wrist, shoulder) / shoulderWidth;
     const distanceDelta = distanceFromShoulder - handState.previousDistanceFromShoulder;
     handState.previousDistanceFromShoulder = distanceFromShoulder;
     handState.distanceFromShoulder = distanceFromShoulder;
@@ -196,7 +199,7 @@ export class PunchTracker {
     handState.peakExtension = Math.max(handState.peakExtension, handState.extension);
 
     const horizontalVelocity = handState.frame.velocity.x / shoulderWidth;
-    const motionSpeed = Math.hypot(handState.frame.velocity.x, handState.frame.velocity.y) / shoulderWidth;
+    const motionSpeed = Math.hypot(handState.frame.velocity.x, handState.frame.velocity.y, handState.depthVelocity) / shoulderWidth;
     handState.direction = this.resolveDirection(horizontalVelocity);
 
     // Distance from the shoulder is stance- and camera-independent. The arm can
@@ -205,8 +208,6 @@ export class PunchTracker {
       distanceDelta > this.config.distanceDeltaThreshold && motionSpeed >= this.config.velocityThreshold * 0.5;
     const movingBack = distanceDelta < -this.config.distanceDeltaThreshold;
     const slowingDown = distanceDelta <= this.config.slowdownVelocityThreshold;
-    const elbowOpening = elbowOpeningDelta > 0.2;
-    const elbowExtended = elbowAngle >= this.config.elbowAngleThreshold;
     const movedAwayFromShoulder = distanceFromShoulder >= this.config.shoulderDistanceThreshold;
     const nearShoulder = distanceFromShoulder <= this.config.wristReturnThreshold;
     const hasEnoughExtension = handState.extension >= this.config.extensionThreshold;
@@ -217,15 +218,8 @@ export class PunchTracker {
         handState.countedThisCycle = false;
         handState.peakExtension = handState.extension;
 
-        if (movingOutFast && (elbowOpening || elbowExtended) && movedAwayFromShoulder) {
+        if (movingOutFast && this.handFrameHasFist(frame, handState.hand) && movedAwayFromShoulder) {
           handState.state = "START";
-          handState.lastType = this.classifier.classify({
-            hand: handState.hand,
-            horizontalVelocity,
-            depthVelocity: handState.depthVelocity,
-            shoulderRotationDelta: this.shoulderRotationDelta,
-            elbowAngle,
-          });
         }
         break;
       }
@@ -240,7 +234,7 @@ export class PunchTracker {
       }
 
       case "EXTENDING": {
-        if (hasEnoughExtension || (hasPartialExtensionPeak && elbowExtended && slowingDown)) {
+        if (this.handFrameHasFist(frame, handState.hand) && (hasEnoughExtension || (hasPartialExtensionPeak && slowingDown))) {
           handState.state = "FULL_EXTENSION";
         } else if (movingBack || distanceDelta < -this.config.distanceDeltaThreshold) {
           handState.state = "RETRACTING";
@@ -292,6 +286,18 @@ export class PunchTracker {
   private computeConfidence(poseConfidence: number, extension: number, speed: number): number {
     const speedScore = Math2D.clamp(speed / 0.05, 0, 1);
     return Math2D.clamp((poseConfidence * 0.5) + (extension * 0.3) + (speedScore * 0.2), 0, 1);
+  }
+
+  private handFrameHasFist(frame: PoseFrame, hand: PunchHand): boolean {
+    const handState = hand === "left" ? this.leftState : this.rightState;
+
+    if (frame.fists[hand]) {
+      handState.lastFistTimestampMs = frame.timestampMs;
+      return true;
+    }
+
+    // Hand landmarks can disappear for a few frames during a fast strike.
+    return frame.timestampMs - handState.lastFistTimestampMs <= 180;
   }
 
   private averageJoint(
@@ -362,7 +368,36 @@ export class PunchTracker {
   }
 
   private computeShoulderWidth(frame: PoseFrame): number {
-    return Math.max(Math2D.distance(frame.keypoints.leftShoulder, frame.keypoints.rightShoulder), this.config.minimumShoulderWidth);
+    return Math.max(this.distance3d(frame.keypoints.leftShoulder, frame.keypoints.rightShoulder), this.config.minimumShoulderWidth);
+  }
+
+  private distance3d(first: SmoothedJoint, second: SmoothedJoint): number {
+    return Math.hypot(first.x - second.x, first.y - second.y, first.z - second.z);
+  }
+
+  private angleAtJoint3d(start: SmoothedJoint, joint: SmoothedJoint, end: SmoothedJoint): number {
+    const first = {
+      x: start.x - joint.x,
+      y: start.y - joint.y,
+      z: start.z - joint.z,
+    };
+    const second = {
+      x: end.x - joint.x,
+      y: end.y - joint.y,
+      z: end.z - joint.z,
+    };
+    const magnitudeProduct = Math.hypot(first.x, first.y, first.z) * Math.hypot(second.x, second.y, second.z);
+
+    if (magnitudeProduct <= Number.EPSILON) {
+      return 0;
+    }
+
+    const cosine = Math2D.clamp(
+      (first.x * second.x + first.y * second.y + first.z * second.z) / magnitudeProduct,
+      -1,
+      1,
+    );
+    return (Math.acos(cosine) * 180) / Math.PI;
   }
 
   private computeShoulderSpan(frame: PoseFrame): number {
@@ -381,7 +416,7 @@ export class PunchTracker {
       type: activeState.lastType,
       state: activeState.state,
       direction: activeState.direction,
-      confidence: this.computeConfidence(1, activeState.extension, Math.hypot(activeState.frame.velocity.x, activeState.frame.velocity.y)),
+      confidence: this.computeConfidence(1, activeState.extension, Math.hypot(activeState.frame.velocity.x, activeState.frame.velocity.y, activeState.depthVelocity)),
       extension: activeState.extension,
     };
   }

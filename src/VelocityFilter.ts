@@ -19,7 +19,7 @@ export class VelocityFilter {
     this.smoother = new MovingAverageSmoother(historySize);
   }
 
-  // Velocity is computed from consecutive smoothed points to avoid counting sub-pixel jitter as a strike.
+  // Keep only a short smoothing window so fast strikes are not averaged away.
   public update(x: number, y: number, timestampMs: number, target: VelocityFrame): VelocityFrame {
     this.smoother.add(x, y, timestampMs, this.currentPoint);
 

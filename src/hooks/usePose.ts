@@ -1,7 +1,9 @@
 import type { MutableRefObject } from "react";
 import {
   FilesetResolver,
+  HandLandmarker,
   PoseLandmarker,
+  type HandLandmarkerResult,
   type NormalizedLandmark,
   type PoseLandmarkerResult,
 } from "@mediapipe/tasks-vision";
@@ -21,7 +23,10 @@ const LEFT_ELBOW_INDEX = 13;
 const RIGHT_ELBOW_INDEX = 14;
 const LEFT_WRIST_INDEX = 15;
 const RIGHT_WRIST_INDEX = 16;
-const TRACKING_CONFIDENCE_GATE = 0.65;
+// A wrist can briefly have lower visibility during a fast punch. The tracker
+// still applies arm-shape checks, so this gate can be permissive without
+// counting every low-quality pose as a punch.
+const TRACKING_CONFIDENCE_GATE = 0.45;
 
 function createEmptyLandmark(): LandmarkPoint {
   return { x: 0, y: 0, z: 0, visibility: 0 };
@@ -46,6 +51,7 @@ interface PoseHookValue {
 export function usePose(videoElement: HTMLVideoElement | null, cameraReady: boolean): PoseHookValue {
   const trackerRef = useRef<PunchTracker>(new PunchTracker());
   const landmarkerRef = useRef<PoseLandmarker | null>(null);
+  const handLandmarkerRef = useRef<HandLandmarker | null>(null);
   const animationFrameIdRef = useRef<number | null>(null);
   const frameCounterRef = useRef(0);
   const lastFpsSampleTimeRef = useRef(0);
@@ -86,13 +92,16 @@ export function usePose(videoElement: HTMLVideoElement | null, cameraReady: bool
       try {
         const vision = await FilesetResolver.forVisionTasks("/mediapipe");
         const landmarker = await createPoseLandmarker(vision);
+        const handLandmarker = await createHandLandmarker(vision);
 
         if (cancelled) {
           landmarker.close();
+          handLandmarker.close();
           return;
         }
 
         landmarkerRef.current = landmarker;
+        handLandmarkerRef.current = handLandmarker;
         setStatus({ ready: true, error: null });
       } catch (error) {
         const message = error instanceof Error ? error.message : "Failed to initialize pose landmarker.";
@@ -113,6 +122,11 @@ export function usePose(videoElement: HTMLVideoElement | null, cameraReady: bool
         landmarkerRef.current.close();
         landmarkerRef.current = null;
       }
+
+      if (handLandmarkerRef.current !== null) {
+        handLandmarkerRef.current.close();
+        handLandmarkerRef.current = null;
+      }
     };
   }, [cameraReady]);
 
@@ -131,7 +145,8 @@ export function usePose(videoElement: HTMLVideoElement | null, cameraReady: bool
 
       const timestampMs = performance.now();
       const result = landmarker.detectForVideo(videoElement, timestampMs);
-      const pose = createPoseFrame(result, timestampMs);
+      const handResult = handLandmarkerRef.current?.detectForVideo(videoElement, timestampMs);
+      const pose = createPoseFrame(result, timestampMs, handResult);
 
       if (pose !== null) {
         const tracker =
@@ -189,6 +204,7 @@ function updateFps(
 function createPoseFrame(
   result: PoseLandmarkerResult,
   timestampMs: number,
+  handResult: HandLandmarkerResult | undefined,
 ): PoseFrame | null {
   const landmarks = result.landmarks[0];
 
@@ -204,6 +220,25 @@ function createPoseFrame(
   assignLandmark(keypoints.leftWrist, landmarks[LEFT_WRIST_INDEX]);
   assignLandmark(keypoints.rightWrist, landmarks[RIGHT_WRIST_INDEX]);
 
+  // Override wrist X/Y with hand landmark positions when available — they are
+  // tracked at a much finer resolution than full-body pose, removing jitter.
+  // Keep the pose Z values so shoulder-relative depth still works.
+  if (handResult !== undefined) {
+    for (let i = 0; i < handResult.landmarks.length; i++) {
+      const handWrist = handResult.landmarks[i]?.[0];
+      const handedness = handResult.handedness[i]?.[0]?.categoryName?.toLowerCase();
+
+      if (handWrist === undefined || (handedness !== "left" && handedness !== "right")) {
+        continue;
+      }
+
+      const target = handedness === "left" ? keypoints.leftWrist : keypoints.rightWrist;
+      target.x = handWrist.x;
+      target.y = handWrist.y;
+      // Hand landmark visibility is always 1; keep pose visibility for confidence gate.
+    }
+  }
+
   const confidence = Math.min(
     keypoints.leftShoulder.visibility,
     keypoints.rightShoulder.visibility,
@@ -218,7 +253,55 @@ function createPoseFrame(
     confidence,
     rawLandmarks: landmarks,
     keypoints,
+    fists: detectFists(handResult),
   };
+}
+
+function detectFists(result: HandLandmarkerResult | undefined): { left: boolean; right: boolean } {
+  const fists = { left: false, right: false };
+
+  if (result === undefined) {
+    return fists;
+  }
+
+  for (let index = 0; index < result.landmarks.length; index += 1) {
+    const landmarks = result.landmarks[index];
+    const handedness = result.handedness[index]?.[0]?.categoryName?.toLowerCase();
+
+    if (handedness !== "left" && handedness !== "right") {
+      continue;
+    }
+
+    // A fist has most fingertips folded closer to the wrist than their PIP joints.
+    const fingerPairs: Array<[number, number]> = [
+      [8, 6],
+      [12, 10],
+      [16, 14],
+      [20, 18],
+    ];
+    const wrist = landmarks[0];
+    const curledCount = fingerPairs.filter(([tipIndex, pipIndex]) => {
+      const tip = landmarks[tipIndex];
+      const pip = landmarks[pipIndex];
+
+      if (tip === undefined || pip === undefined || wrist === undefined) {
+        return false;
+      }
+
+      return distance3d(tip, wrist) < distance3d(pip, wrist) * 1.1;
+    }).length;
+
+    fists[handedness] = curledCount >= 3;
+  }
+
+  return fists;
+}
+
+function distance3d(
+  first: { x: number; y: number; z: number },
+  second: { x: number; y: number; z: number },
+): number {
+  return Math.hypot(first.x - second.x, first.y - second.y, first.z - second.z);
 }
 
 function assignLandmark(target: LandmarkPoint, source: NormalizedLandmark | undefined): void {
@@ -252,9 +335,32 @@ function createLandmarkerOptions(delegate: "CPU" | "GPU") {
     },
     runningMode: "VIDEO" as const,
     numPoses: 1,
-    minPoseDetectionConfidence: 0.55,
-    minPosePresenceConfidence: 0.55,
-    minTrackingConfidence: 0.55,
+    minPoseDetectionConfidence: 0.5,
+    minPosePresenceConfidence: 0.45,
+    minTrackingConfidence: 0.45,
     outputSegmentationMasks: false,
   };
+}
+
+async function createHandLandmarker(vision: Awaited<ReturnType<typeof FilesetResolver.forVisionTasks>>): Promise<HandLandmarker> {
+  const options = {
+    baseOptions: {
+      modelAssetPath: "/models/hand_landmarker.task",
+      delegate: "GPU" as const,
+    },
+    runningMode: "VIDEO" as const,
+    numHands: 2,
+    minHandDetectionConfidence: 0.35,
+    minHandPresenceConfidence: 0.35,
+    minTrackingConfidence: 0.35,
+  };
+
+  try {
+    return await HandLandmarker.createFromOptions(vision, options);
+  } catch {
+    return HandLandmarker.createFromOptions(vision, {
+      ...options,
+      baseOptions: { ...options.baseOptions, delegate: "CPU" },
+    });
+  }
 }

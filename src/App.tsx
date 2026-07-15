@@ -1,6 +1,6 @@
 import { useCallback, useState } from "react";
 import { Camera } from "./components/Camera";
-import { PoseCanvas } from "./components/PoseCanvas";
+import { PunchTarget } from "./components/PunchTarget";
 import { useCamera } from "./hooks/useCamera";
 import { usePose } from "./hooks/usePose";
 import "./App.css";
@@ -12,83 +12,47 @@ function App() {
   }, []);
   const camera = useCamera(videoElement);
   const pose = usePose(videoElement, camera.ready);
+  const [targetPunchCount, setTargetPunchCount] = useState(0);
+  const [bagDepth, setBagDepth] = useState(-2.8);
+  const [punchMultiplier, setPunchMultiplier] = useState(4);
 
-  const activePunch = pose.frame.tracker.activePunch;
-  const lastPunch = pose.frame.tracker.lastPunch;
-  const statusMessage = camera.error ?? pose.status.error ?? (pose.status.ready ? "Tracking live" : "Initializing pose runtime");
+  const handlePunch = useCallback(() => {
+    setTargetPunchCount((count) => count + 1);
+  }, []);
 
   return (
-    <main className="app-shell">
-      <section className="hero-panel">
-        <div className="hero-copy">
-          <p className="eyebrow">Tauri 2 Offline Vision</p>
-          <h1>Punch Tracker</h1>
-          <p className="summary">
-            Local webcam pose estimation with MediaPipe Tasks Vision, wrist smoothing, velocity-based punch
-            detection, and live classification for jab, cross, and hooks.
-          </p>
-        </div>
-
-        <div className="stats-grid">
-          <article className="stat-card accent-cyan">
-            <span className="stat-label">FPS</span>
-            <strong className="stat-value">{pose.frame.fps.toFixed(1)}</strong>
-          </article>
-          <article className="stat-card accent-orange">
-            <span className="stat-label">Punch Count</span>
-            <strong className="stat-value">{pose.frame.tracker.count}</strong>
-          </article>
-          <article className="stat-card accent-gold">
-            <span className="stat-label">Confidence</span>
-            <strong className="stat-value">
-              {activePunch !== null ? `${(activePunch.confidence * 100).toFixed(0)}%` : "0%"}
-            </strong>
-          </article>
-        </div>
-      </section>
-
-      <section className="workspace-panel">
-        <div className="viewport-frame">
-          <Camera ref={handleVideoRef} />
-          <PoseCanvas frame={pose.frame} videoElement={videoElement} />
-          <div className="hud-chip hud-top-left">{statusMessage}</div>
-          <div className="hud-chip hud-top-right">
-            {activePunch !== null ? `${activePunch.type} • ${activePunch.state}` : "IDLE"}
-          </div>
-        </div>
-
-        <aside className="debug-panel">
-          <div className="debug-group">
-            <h2>Detection</h2>
-            <p>Camera: {camera.ready ? "ready" : "waiting"}</p>
-            <p>Pose: {pose.status.ready ? "ready" : "loading"}</p>
-            <p>Last punch: {lastPunch !== null ? `${lastPunch.type} (${lastPunch.hand})` : "none"}</p>
-          </div>
-
-          <div className="debug-group">
-            <h2>Left Arm</h2>
-            <p>Velocity X: {pose.frame.tracker.debug.leftVelocity.x.toFixed(4)}</p>
-            <p>Elbow angle: {pose.frame.tracker.debug.leftElbowAngle.toFixed(1)}°</p>
-            <p>Direction: {pose.frame.tracker.debug.leftDirection}</p>
-          </div>
-
-          <div className="debug-group">
-            <h2>Right Arm</h2>
-            <p>Velocity X: {pose.frame.tracker.debug.rightVelocity.x.toFixed(4)}</p>
-            <p>Elbow angle: {pose.frame.tracker.debug.rightElbowAngle.toFixed(1)}°</p>
-            <p>Direction: {pose.frame.tracker.debug.rightDirection}</p>
-          </div>
-
-          <div className="debug-group">
-            <h2>Rotation</h2>
-            <p>Shoulder delta: {pose.frame.tracker.debug.shoulderRotationDelta.toFixed(4)}</p>
-            <p>Movement target: left to right</p>
-            <p>Smoothing: moving average of 5 wrist samples</p>
-          </div>
-        </aside>
-      </section>
+    <main className="camera-screen">
+      <Camera ref={handleVideoRef} />
+      <PunchTarget pose={pose.frame.pose} onPunch={handlePunch} bagDepth={bagDepth} punchMultiplier={punchMultiplier} />
+      <div className="punch-counter" aria-label="Punch count">
+        {targetPunchCount}
+      </div>
+      <div style={{
+        position: "absolute", bottom: 16, left: "50%", transform: "translateX(-50%)",
+        background: "rgba(0,0,0,0.65)", borderRadius: 12, padding: "12px 20px",
+        display: "flex", flexDirection: "column", gap: 10, zIndex: 10,
+        color: "#fff", fontSize: 13, backdropFilter: "blur(6px)", minWidth: 260,
+      }}>
+        <label style={{ display: "flex", justifyContent: "space-between" }}>
+          <span>Bag depth (Z): <b>{bagDepth.toFixed(1)}</b></span>
+          <input type="range" min={-6} max={-0.5} step={0.1}
+            value={bagDepth}
+            onChange={(e) => setBagDepth(Number(e.target.value))}
+            style={{ width: 140 }}
+          />
+        </label>
+        <label style={{ display: "flex", justifyContent: "space-between" }}>
+          <span>Punch reach: <b>{punchMultiplier.toFixed(0)}</b></span>
+          <input type="range" min={2} max={30} step={1}
+            value={punchMultiplier}
+            onChange={(e) => setPunchMultiplier(Number(e.target.value))}
+            style={{ width: 140 }}
+          />
+        </label>
+      </div>
     </main>
   );
 }
 
 export default App;
+

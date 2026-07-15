@@ -44,6 +44,20 @@ export function PoseCanvas({ frame, videoElement }: PoseCanvasProps) {
     drawSkeleton(context, frame.pose.rawLandmarks, width, height);
     drawTrail(context, frame.tracker.debug.leftTrail, width, height, "#66f2ff");
     drawTrail(context, frame.tracker.debug.rightTrail, width, height, "#ff8a5b");
+    drawHandCircle(
+      context,
+      frame.pose.keypoints.leftWrist,
+      width,
+      height,
+      frame.tracker.activePunch?.hand === "left" ? "#ffffff" : "#66f2ff",
+    );
+    drawHandCircle(
+      context,
+      frame.pose.keypoints.rightWrist,
+      width,
+      height,
+      frame.tracker.activePunch?.hand === "right" ? "#ffffff" : "#ff8a5b",
+    );
     drawVelocity(context, frame.pose.keypoints.leftWrist, frame.tracker.debug.leftVelocity, width, height, "#66f2ff");
     drawVelocity(context, frame.pose.keypoints.rightWrist, frame.tracker.debug.rightVelocity, width, height, "#ff8a5b");
     drawDirection(context, frame, width);
@@ -163,6 +177,34 @@ function drawDirection(context: CanvasRenderingContext2D, frame: PoseRenderFrame
   context.lineTo(width - 104, 40);
   context.moveTo(width - 72, 64);
   context.lineTo(width - 104, 88);
+  context.stroke();
+  context.restore();
+}
+
+function drawHandCircle(
+  context: CanvasRenderingContext2D,
+  wrist: { x: number; y: number; visibility: number },
+  width: number,
+  height: number,
+  color: string,
+): void {
+  if (wrist.visibility < 0.25) {
+    return;
+  }
+
+  const x = (1 - wrist.x) * width;
+  const y = wrist.y * height;
+  const radius = Math.max(24, Math.min(width, height) * 0.055);
+
+  context.save();
+  context.globalAlpha = 0.28;
+  context.fillStyle = color;
+  context.strokeStyle = color;
+  context.lineWidth = 3;
+  context.beginPath();
+  context.arc(x, y, radius, 0, Math.PI * 2);
+  context.fill();
+  context.globalAlpha = 0.8;
   context.stroke();
   context.restore();
 }
