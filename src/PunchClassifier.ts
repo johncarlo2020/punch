@@ -9,11 +9,11 @@ export interface PunchClassificationInput {
 }
 
 export class PunchClassifier {
-  private readonly hookHorizontalThreshold = 0.01;
+  private readonly hookHorizontalThreshold = 0.04;
 
-  private readonly hookVerticalLimit = 0.008;
+  private readonly hookVerticalLimit = 0.045;
 
-  private readonly crossShoulderRotationThreshold = 0.012;
+  private readonly crossShoulderRotationThreshold = 0.02;
 
   // Hooks are mostly lateral arcs, while crosses rotate the shoulders more than jabs.
   public classify(input: PunchClassificationInput): PunchType {

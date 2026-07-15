@@ -25,4 +25,24 @@ export class PoseHistory {
     const index = (this.cursor - 1 + this.frames.length) % this.frames.length;
     return this.frames[index];
   }
+
+  public recent(limit = this.count): PoseFrame[] {
+    if (this.count === 0 || limit <= 0) {
+      return [];
+    }
+
+    const length = Math.min(limit, this.count);
+    const frames = new Array<PoseFrame>(length);
+
+    for (let index = 0; index < length; index += 1) {
+      const sourceIndex = (this.cursor - length + index + this.frames.length) % this.frames.length;
+      const frame = this.frames[sourceIndex];
+
+      if (frame !== null) {
+        frames[index] = frame;
+      }
+    }
+
+    return frames.filter((frame): frame is PoseFrame => frame !== undefined);
+  }
 }

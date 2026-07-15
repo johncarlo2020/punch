@@ -5,7 +5,7 @@ import {
   type NormalizedLandmark,
   type PoseLandmarkerResult,
 } from "@mediapipe/tasks-vision";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { PunchTracker } from "../PunchTracker";
 import type {
   LandmarkPoint,
@@ -21,6 +21,7 @@ const LEFT_ELBOW_INDEX = 13;
 const RIGHT_ELBOW_INDEX = 14;
 const LEFT_WRIST_INDEX = 15;
 const RIGHT_WRIST_INDEX = 16;
+const TRACKING_CONFIDENCE_GATE = 0.65;
 
 function createEmptyLandmark(): LandmarkPoint {
   return { x: 0, y: 0, z: 0, visibility: 0 };
@@ -73,8 +74,6 @@ export function usePose(videoElement: HTMLVideoElement | null, cameraReady: bool
     },
     fps: 0,
   });
-
-  const keypointScratch = useMemo<PoseKeypoints>(() => createEmptyPoseKeypoints(), []);
 
   useEffect(() => {
     let cancelled = false;
@@ -132,10 +131,14 @@ export function usePose(videoElement: HTMLVideoElement | null, cameraReady: bool
 
       const timestampMs = performance.now();
       const result = landmarker.detectForVideo(videoElement, timestampMs);
-      const pose = createPoseFrame(result, timestampMs, keypointScratch);
+      const pose = createPoseFrame(result, timestampMs);
 
       if (pose !== null) {
-        const tracker = trackerRef.current.update(pose);
+        const tracker =
+          pose.confidence >= TRACKING_CONFIDENCE_GATE
+            ? trackerRef.current.update(pose)
+            : trackerRef.current.hold();
+
         updateFps(timestampMs, frameCounterRef, lastFpsSampleTimeRef, currentFpsRef);
 
         setFrame({
@@ -156,7 +159,7 @@ export function usePose(videoElement: HTMLVideoElement | null, cameraReady: bool
         animationFrameIdRef.current = null;
       }
     };
-  }, [cameraReady, keypointScratch, status.ready, videoElement]);
+  }, [cameraReady, status.ready, videoElement]);
 
   return { frame, status };
 }
@@ -186,7 +189,6 @@ function updateFps(
 function createPoseFrame(
   result: PoseLandmarkerResult,
   timestampMs: number,
-  target: PoseKeypoints,
 ): PoseFrame | null {
   const landmarks = result.landmarks[0];
 
@@ -194,27 +196,28 @@ function createPoseFrame(
     return null;
   }
 
-  assignLandmark(target.leftShoulder, landmarks[LEFT_SHOULDER_INDEX]);
-  assignLandmark(target.rightShoulder, landmarks[RIGHT_SHOULDER_INDEX]);
-  assignLandmark(target.leftElbow, landmarks[LEFT_ELBOW_INDEX]);
-  assignLandmark(target.rightElbow, landmarks[RIGHT_ELBOW_INDEX]);
-  assignLandmark(target.leftWrist, landmarks[LEFT_WRIST_INDEX]);
-  assignLandmark(target.rightWrist, landmarks[RIGHT_WRIST_INDEX]);
+  const keypoints = createEmptyPoseKeypoints();
+  assignLandmark(keypoints.leftShoulder, landmarks[LEFT_SHOULDER_INDEX]);
+  assignLandmark(keypoints.rightShoulder, landmarks[RIGHT_SHOULDER_INDEX]);
+  assignLandmark(keypoints.leftElbow, landmarks[LEFT_ELBOW_INDEX]);
+  assignLandmark(keypoints.rightElbow, landmarks[RIGHT_ELBOW_INDEX]);
+  assignLandmark(keypoints.leftWrist, landmarks[LEFT_WRIST_INDEX]);
+  assignLandmark(keypoints.rightWrist, landmarks[RIGHT_WRIST_INDEX]);
 
   const confidence = Math.min(
-    target.leftShoulder.visibility,
-    target.rightShoulder.visibility,
-    target.leftElbow.visibility,
-    target.rightElbow.visibility,
-    target.leftWrist.visibility,
-    target.rightWrist.visibility,
+    keypoints.leftShoulder.visibility,
+    keypoints.rightShoulder.visibility,
+    keypoints.leftElbow.visibility,
+    keypoints.rightElbow.visibility,
+    keypoints.leftWrist.visibility,
+    keypoints.rightWrist.visibility,
   );
 
   return {
     timestampMs,
     confidence,
     rawLandmarks: landmarks,
-    keypoints: target,
+    keypoints,
   };
 }
 

@@ -19,11 +19,14 @@ interface TrackerConfig {
   velocityThreshold: number;
   returnVelocityThreshold: number;
   slowdownVelocityThreshold: number;
+  distanceDeltaThreshold: number;
   shoulderDistanceThreshold: number;
   wristReturnThreshold: number;
+  extensionReferenceDistance: number;
   extensionThreshold: number;
   minimumExtensionThreshold: number;
   elbowAngleThreshold: number;
+  minimumShoulderWidth: number;
 }
 
 interface HandTrackerState {
@@ -44,20 +47,29 @@ interface HandTrackerState {
   peakExtension: number;
 }
 
+interface SmoothedJoint {
+  x: number;
+  y: number;
+  z: number;
+}
+
 export class PunchTracker {
   private readonly classifier = new PunchClassifier();
 
   private readonly poseHistory = new PoseHistory(10);
 
   private readonly config: TrackerConfig = {
-    velocityThreshold: 0.0035,
-    returnVelocityThreshold: -0.0015,
-    slowdownVelocityThreshold: 0.0008,
-    shoulderDistanceThreshold: 0.075,
-    wristReturnThreshold: 0.09,
+    velocityThreshold: 0.016,
+    returnVelocityThreshold: -0.007,
+    slowdownVelocityThreshold: 0.0035,
+    distanceDeltaThreshold: 0.006,
+    shoulderDistanceThreshold: 0.34,
+    wristReturnThreshold: 0.22,
+    extensionReferenceDistance: 1.15,
     extensionThreshold: 0.6,
     minimumExtensionThreshold: 0.42,
     elbowAngleThreshold: 125,
+    minimumShoulderWidth: 0.12,
   };
 
   private readonly leftState: HandTrackerState = this.createHandState("left");
@@ -65,8 +77,6 @@ export class PunchTracker {
   private readonly rightState: HandTrackerState = this.createHandState("right");
 
   private punchCount = 0;
-
-  private shoulderSpanPrevious = 0;
 
   private shoulderRotationDelta = 0;
 
@@ -95,13 +105,15 @@ export class PunchTracker {
 
   public update(frame: PoseFrame): PunchTrackerFrameResult {
     this.poseHistory.push(frame);
+    const recentFrames = this.poseHistory.recent(4);
 
-    const shoulderSpan = frame.keypoints.rightShoulder.x - frame.keypoints.leftShoulder.x;
-    this.shoulderRotationDelta = shoulderSpan - this.shoulderSpanPrevious;
-    this.shoulderSpanPrevious = shoulderSpan;
+    const latestFrame = recentFrames.length > 0 ? recentFrames[recentFrames.length - 1] : frame;
+    const shoulderSpan = this.computeShoulderSpan(latestFrame);
+    const shoulderSpanBaseline = this.computeShoulderSpan(recentFrames[0] ?? frame);
+    this.shoulderRotationDelta = shoulderSpan - shoulderSpanBaseline;
 
-    this.updateHand(frame, this.leftState);
-    this.updateHand(frame, this.rightState);
+    this.updateHand(frame, this.leftState, recentFrames);
+    this.updateHand(frame, this.rightState, recentFrames);
 
     this.debugState.shoulderRotationDelta = this.shoulderRotationDelta;
     this.debugState.leftVelocity.x = this.leftState.frame.velocity.x;
@@ -118,6 +130,19 @@ export class PunchTracker {
     this.frameResult.count = this.punchCount;
     this.frameResult.lastPunch = this.lastPunch;
     this.frameResult.activePunch = this.selectActivePunch();
+    return this.frameResult;
+  }
+
+  public hold(): PunchTrackerFrameResult {
+    // Keep the current cycle alive through a brief landmark confidence dip.
+    // Resetting here made a fast punch disappear between two valid frames.
+    this.frameResult.lastPunch = this.lastPunch;
+    this.frameResult.activePunch = this.selectActivePunch();
+    this.debugState.leftElbowAngle = this.leftState.previousElbowAngle;
+    this.debugState.rightElbowAngle = this.rightState.previousElbowAngle;
+    this.debugState.leftDistanceFromShoulder = this.leftState.distanceFromShoulder;
+    this.debugState.rightDistanceFromShoulder = this.rightState.distanceFromShoulder;
+    this.frameResult.count = this.punchCount;
     return this.frameResult;
   }
 
@@ -145,10 +170,12 @@ export class PunchTracker {
   }
 
   // The state machine ensures one count per extension/retraction cycle even when the wrist oscillates.
-  private updateHand(frame: PoseFrame, handState: HandTrackerState): void {
-    const wrist = handState.hand === "left" ? frame.keypoints.leftWrist : frame.keypoints.rightWrist;
-    const elbow = handState.hand === "left" ? frame.keypoints.leftElbow : frame.keypoints.rightElbow;
-    const shoulder = handState.hand === "left" ? frame.keypoints.leftShoulder : frame.keypoints.rightShoulder;
+  private updateHand(frame: PoseFrame, handState: HandTrackerState, recentFrames: PoseFrame[]): void {
+    const smoothingWindow = recentFrames.slice(-3);
+    const wrist = this.averageJoint(smoothingWindow, handState.hand, "wrist");
+    const elbow = this.averageJoint(smoothingWindow, handState.hand, "elbow");
+    const shoulder = this.averageJoint(smoothingWindow, handState.hand, "shoulder");
+    const shoulderWidth = this.computeAverageShoulderWidth(smoothingWindow);
 
     handState.filter.update(wrist.x, wrist.y, frame.timestampMs, handState.frame);
     handState.filter.fillTrail(handState.trail);
@@ -161,20 +188,23 @@ export class PunchTracker {
     handState.depthVelocity = wrist.z - handState.previousWristZ;
     handState.previousWristZ = wrist.z;
 
-    const distanceFromShoulder = Math2D.distance(wrist, shoulder);
+    const distanceFromShoulder = Math2D.distance(wrist, shoulder) / shoulderWidth;
     const distanceDelta = distanceFromShoulder - handState.previousDistanceFromShoulder;
     handState.previousDistanceFromShoulder = distanceFromShoulder;
     handState.distanceFromShoulder = distanceFromShoulder;
-    handState.extension = Math2D.clamp(distanceFromShoulder / 0.26, 0, 1);
+    handState.extension = Math2D.clamp(distanceFromShoulder / this.config.extensionReferenceDistance, 0, 1);
     handState.peakExtension = Math.max(handState.peakExtension, handState.extension);
 
-    const horizontalVelocity = handState.frame.velocity.x;
-    const horizontalSpeed = Math.abs(horizontalVelocity);
+    const horizontalVelocity = handState.frame.velocity.x / shoulderWidth;
+    const motionSpeed = Math.hypot(handState.frame.velocity.x, handState.frame.velocity.y) / shoulderWidth;
     handState.direction = this.resolveDirection(horizontalVelocity);
 
-    const movingOutFast = horizontalSpeed >= this.config.velocityThreshold && distanceDelta > 0.0012;
-    const movingBack = horizontalVelocity <= this.config.returnVelocityThreshold;
-    const slowingDown = horizontalVelocity <= this.config.slowdownVelocityThreshold;
+    // Distance from the shoulder is stance- and camera-independent. The arm can
+    // move left or right on screen depending on the user's stance and mirroring.
+    const movingOutFast =
+      distanceDelta > this.config.distanceDeltaThreshold && motionSpeed >= this.config.velocityThreshold * 0.5;
+    const movingBack = distanceDelta < -this.config.distanceDeltaThreshold;
+    const slowingDown = distanceDelta <= this.config.slowdownVelocityThreshold;
     const elbowOpening = elbowOpeningDelta > 0.2;
     const elbowExtended = elbowAngle >= this.config.elbowAngleThreshold;
     const movedAwayFromShoulder = distanceFromShoulder >= this.config.shoulderDistanceThreshold;
@@ -212,7 +242,7 @@ export class PunchTracker {
       case "EXTENDING": {
         if (hasEnoughExtension || (hasPartialExtensionPeak && elbowExtended && slowingDown)) {
           handState.state = "FULL_EXTENSION";
-        } else if (movingBack || distanceDelta < -0.0012) {
+        } else if (movingBack || distanceDelta < -this.config.distanceDeltaThreshold) {
           handState.state = "RETRACTING";
         }
         break;
@@ -226,11 +256,11 @@ export class PunchTracker {
             hand: handState.hand,
             type: handState.lastType,
             timestampMs: frame.timestampMs,
-            confidence: this.computeConfidence(frame.confidence, handState.extension, horizontalSpeed),
+            confidence: this.computeConfidence(frame.confidence, handState.extension, motionSpeed),
           };
         }
 
-        if (movingBack || distanceDelta < -0.0012) {
+        if (movingBack || distanceDelta < -this.config.distanceDeltaThreshold) {
           handState.state = "RETRACTING";
         }
         break;
@@ -260,8 +290,83 @@ export class PunchTracker {
   }
 
   private computeConfidence(poseConfidence: number, extension: number, speed: number): number {
-    const speedScore = Math2D.clamp(speed / 0.012, 0, 1);
+    const speedScore = Math2D.clamp(speed / 0.05, 0, 1);
     return Math2D.clamp((poseConfidence * 0.5) + (extension * 0.3) + (speedScore * 0.2), 0, 1);
+  }
+
+  private averageJoint(
+    frames: PoseFrame[],
+    hand: PunchHand,
+    joint: "shoulder" | "elbow" | "wrist",
+  ): SmoothedJoint {
+    let sumX = 0;
+    let sumY = 0;
+    let sumZ = 0;
+    let count = 0;
+
+    for (const frame of frames) {
+      const point = this.selectJoint(frame, hand, joint);
+      sumX += point.x;
+      sumY += point.y;
+      sumZ += point.z;
+      count += 1;
+    }
+
+    if (count === 0) {
+      return { x: 0, y: 0, z: 0 };
+    }
+
+    return {
+      x: sumX / count,
+      y: sumY / count,
+      z: sumZ / count,
+    };
+  }
+
+  private selectJoint(frame: PoseFrame, hand: PunchHand, joint: "shoulder" | "elbow" | "wrist") {
+    if (hand === "left") {
+      if (joint === "shoulder") {
+        return frame.keypoints.leftShoulder;
+      }
+
+      if (joint === "elbow") {
+        return frame.keypoints.leftElbow;
+      }
+
+      return frame.keypoints.leftWrist;
+    }
+
+    if (joint === "shoulder") {
+      return frame.keypoints.rightShoulder;
+    }
+
+    if (joint === "elbow") {
+      return frame.keypoints.rightElbow;
+    }
+
+    return frame.keypoints.rightWrist;
+  }
+
+  private computeAverageShoulderWidth(frames: PoseFrame[]): number {
+    if (frames.length === 0) {
+      return this.config.minimumShoulderWidth;
+    }
+
+    let total = 0;
+
+    for (const frame of frames) {
+      total += this.computeShoulderWidth(frame);
+    }
+
+    return Math.max(total / frames.length, this.config.minimumShoulderWidth);
+  }
+
+  private computeShoulderWidth(frame: PoseFrame): number {
+    return Math.max(Math2D.distance(frame.keypoints.leftShoulder, frame.keypoints.rightShoulder), this.config.minimumShoulderWidth);
+  }
+
+  private computeShoulderSpan(frame: PoseFrame): number {
+    return frame.keypoints.rightShoulder.x - frame.keypoints.leftShoulder.x;
   }
 
   private selectActivePunch(): ActivePunch | null {
@@ -276,7 +381,7 @@ export class PunchTracker {
       type: activeState.lastType,
       state: activeState.state,
       direction: activeState.direction,
-      confidence: this.computeConfidence(1, activeState.extension, Math.abs(activeState.frame.velocity.x)),
+      confidence: this.computeConfidence(1, activeState.extension, Math.hypot(activeState.frame.velocity.x, activeState.frame.velocity.y)),
       extension: activeState.extension,
     };
   }
