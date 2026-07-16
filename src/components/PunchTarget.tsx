@@ -2,14 +2,21 @@ import { useEffect, useRef } from "react";
 import * as THREE from "three";
 import type { PoseFrame } from "../types";
 
-interface PunchTargetProps {
-  pose: PoseFrame | null;
-  onPunch: () => void;
-  bagDepth: number;
-  punchMultiplier: number;
+export interface PunchHitEvent {
+  x: number;
+  y: number;
+  hand: "left" | "right";
 }
 
-export function PunchTarget({ pose, onPunch, bagDepth, punchMultiplier }: PunchTargetProps) {
+interface PunchTargetProps {
+  pose: PoseFrame | null;
+  onPunch: (event: PunchHitEvent) => void;
+  bagDepth: number;
+  punchMultiplier: number;
+  debug?: boolean;
+}
+
+export function PunchTarget({ pose, onPunch, bagDepth, punchMultiplier, debug = false }: PunchTargetProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const debugRef = useRef<HTMLDivElement | null>(null);
   const hitUntilRef = useRef(0);
@@ -60,19 +67,55 @@ export function PunchTarget({ pose, onPunch, bagDepth, punchMultiplier }: PunchT
     target.position.set(0, 0.15, -2.5);
     scene.add(target);
 
-    const bagMaterial = new THREE.MeshStandardMaterial({
-      color: 0x4dd8ff,
-      roughness: 0.34,
-      metalness: 0.16,
+    const bagMaterial = new THREE.MeshPhysicalMaterial({
+      color: 0xc91018,
+      roughness: 0.26,
+      metalness: 0.62,
+      clearcoat: 1,
+      clearcoatRoughness: 0.08,
+      reflectivity: 0.9,
       transparent: true,
-      opacity: 0.86,
+      opacity: 0.98,
     });
     const bag = new THREE.Mesh(new THREE.CylinderGeometry(0.72, 0.72, 2.35, 48), bagMaterial);
     target.add(bag);
 
+    const topRedBand = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.724, 0.724, 0.19, 48),
+      new THREE.MeshStandardMaterial({
+        color: 0xe0171f,
+        roughness: 0.25,
+        metalness: 0.52,
+      }),
+    );
+    topRedBand.position.y = 0.79;
+    target.add(topRedBand);
+
+    const chromeBand = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.726, 0.726, 0.15, 48),
+      new THREE.MeshStandardMaterial({
+        color: 0xd8dee6,
+        roughness: 0.14,
+        metalness: 0.96,
+      }),
+    );
+    chromeBand.position.y = 0.58;
+    target.add(chromeBand);
+
+    const bottomBlackBand = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.726, 0.726, 0.1, 48),
+      new THREE.MeshStandardMaterial({
+        color: 0x0e1218,
+        roughness: 0.42,
+        metalness: 0.55,
+      }),
+    );
+    bottomBlackBand.position.y = -0.98;
+    target.add(bottomBlackBand);
+
     const topRing = new THREE.Mesh(
       new THREE.TorusGeometry(0.72, 0.025, 10, 48),
-      new THREE.MeshBasicMaterial({ color: 0xbff6ff, transparent: true, opacity: 0.8 }),
+      new THREE.MeshBasicMaterial({ color: 0x17212d, transparent: true, opacity: 0.85 }),
     );
     topRing.rotation.x = Math.PI / 2;
     topRing.position.y = 1.175;
@@ -84,7 +127,7 @@ export function PunchTarget({ pose, onPunch, bagDepth, punchMultiplier }: PunchT
 
     const rim = new THREE.Mesh(
       new THREE.TorusGeometry(0.72, 0.035, 10, 48),
-      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.42 }),
+      new THREE.MeshBasicMaterial({ color: 0xeef4ff, transparent: true, opacity: 0.38 }),
     );
     rim.rotation.x = Math.PI / 2;
     rim.position.z = 0.03;
@@ -101,9 +144,12 @@ export function PunchTarget({ pose, onPunch, bagDepth, punchMultiplier }: PunchT
     const debugColliderGeo = new THREE.CylinderGeometry(BAG_RADIUS, BAG_RADIUS, BAG_HALF_HEIGHT * 2, 16, 1, true);
     const debugColliderMat = new THREE.MeshBasicMaterial({ color: 0x00ff00, wireframe: true, transparent: true, opacity: 0.6 });
     const debugCollider = new THREE.Mesh(debugColliderGeo, debugColliderMat);
-    scene.add(debugCollider);
 
-    scene.add(new THREE.HemisphereLight(0xd8f8ff, 0x102030, 2.2));
+    if (debug) {
+      scene.add(debugCollider);
+    }
+
+    scene.add(new THREE.HemisphereLight(0xfff0ea, 0x101820, 2.1));
     const keyLight = new THREE.DirectionalLight(0xffffff, 2.5);
     keyLight.position.set(-2, 3, 4);
     scene.add(keyLight);
@@ -146,20 +192,22 @@ export function PunchTarget({ pose, onPunch, bagDepth, punchMultiplier }: PunchT
 
       // Sync visual bag and debug collider to live depth.
       target.position.set(0, 0.15, currentBagDepth);
-      debugCollider.position.copy(BAG_WORLD_POS);
+      if (debug) {
+        debugCollider.position.copy(BAG_WORLD_POS);
+      }
 
       const hitActive = time < hitUntilRef.current;
       const pulse = hitActive ? 1 + Math.sin(time * 0.045) * 0.08 : 1;
       target.scale.set(pulse, pulse, pulse);
-      bagMaterial.color.setHex(hitActive ? 0xffd166 : 0x4dd8ff);
-      bagMaterial.emissive.setHex(hitActive ? 0xff7b54 : 0x06384a);
-      bagMaterial.emissiveIntensity = hitActive ? 1.2 : 0.25;
+      bagMaterial.color.setHex(hitActive ? 0xff3e37 : 0xc91018);
+      bagMaterial.emissive.setHex(hitActive ? 0x8a0a0a : 0x2c0000);
+      bagMaterial.emissiveIntensity = hitActive ? 0.95 : 0.35;
       target.rotation.y = Math.sin(time * 0.00035) * 0.035;
       updateFistSphere(leftFist, poseRef.current, "left", camera, punchMultiplierRef.current);
       updateFistSphere(rightFist, poseRef.current, "right", camera, punchMultiplierRef.current);
 
       // Live debug readout — updated directly to avoid React re-renders.
-      if (debugRef.current !== null) {
+      if (debug && debugRef.current !== null) {
         const lZ = leftFist.position.z.toFixed(2);
         const rZ = rightFist.position.z.toFixed(2);
         const bagZ = currentBagDepth.toFixed(1);
@@ -195,7 +243,10 @@ export function PunchTarget({ pose, onPunch, bagDepth, punchMultiplier }: PunchT
           ) {
             lastHitTime[hand] = time;
             hitUntilRef.current = time + 260;
-            onPunchRef.current();
+            const projectedHit = sphere.position.clone().project(camera);
+            const hitX = Math.min(1, Math.max(0, (projectedHit.x + 1) / 2));
+            const hitY = Math.min(1, Math.max(0, (1 - projectedHit.y) / 2));
+            onPunchRef.current({ x: hitX, y: hitY, hand });
           }
 
           contact[hand] = touching;
@@ -216,6 +267,12 @@ export function PunchTarget({ pose, onPunch, bagDepth, punchMultiplier }: PunchT
       resizeObserver.disconnect();
       bag.geometry.dispose();
       bagMaterial.dispose();
+      topRedBand.geometry.dispose();
+      (topRedBand.material as THREE.Material).dispose();
+      chromeBand.geometry.dispose();
+      (chromeBand.material as THREE.Material).dispose();
+      bottomBlackBand.geometry.dispose();
+      (bottomBlackBand.material as THREE.Material).dispose();
       topRing.geometry.dispose();
       topRing.material.dispose();
       rim.geometry.dispose();
@@ -233,12 +290,26 @@ export function PunchTarget({ pose, onPunch, bagDepth, punchMultiplier }: PunchT
   return (
     <>
       <canvas ref={canvasRef} className="punch-target" aria-hidden="true" />
-      <div ref={debugRef} style={{
-        position: "absolute", top: 8, left: "50%", transform: "translateX(-50%)",
-        background: "rgba(0,0,0,0.55)", color: "#0f0", fontFamily: "monospace",
-        fontSize: 12, padding: "4px 10px", borderRadius: 6, zIndex: 20,
-        pointerEvents: "none", whiteSpace: "nowrap",
-      }} />
+      {debug && (
+        <div
+          ref={debugRef}
+          style={{
+            position: "absolute",
+            top: 8,
+            left: "50%",
+            transform: "translateX(-50%)",
+            background: "rgba(0,0,0,0.55)",
+            color: "#0f0",
+            fontFamily: "monospace",
+            fontSize: 12,
+            padding: "4px 10px",
+            borderRadius: 6,
+            zIndex: 20,
+            pointerEvents: "none",
+            whiteSpace: "nowrap",
+          }}
+        />
+      )}
     </>
   );
 }
