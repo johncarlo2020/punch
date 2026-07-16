@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Camera } from "./components/Camera";
 import { PunchTarget, type PunchHitEvent } from "./components/PunchTarget";
 import { useCamera } from "./hooks/useCamera";
@@ -17,6 +17,10 @@ import scorePanelAsset from "./assets/004_Score.webp";
 import timePanelAsset from "./assets/004_Time.webp";
 import scoringPageAsset from "./assets/005_Scoring Page.webp";
 import playAgainButtonAsset from "./assets/005_Play Again Button.webp";
+import countdownAudioAsset from "./assets/audio/1,2,3 GO.mp3.mpeg?url";
+import bgmAudioAsset from "./assets/audio/BGM.mp3.mpeg?url";
+import buttonAndPunchAudioAsset from "./assets/audio/Button & Punch.mp3.mpeg?url";
+import congratulationsAudioAsset from "./assets/audio/Congratulations.mp3.mpeg?url";
 
 type ScreenState = "landing" | "instructions" | "countdown" | "fight" | "live" | "scoring";
 
@@ -47,6 +51,106 @@ function App() {
   const [effects, setEffects] = useState<HitEffect[]>([]);
   const [bagDepth, setBagDepth] = useState(defaultDepth);
   const [punchMultiplier, setPunchMultiplier] = useState(defaultPunchDistance);
+  const bgmAudioRef = useRef<HTMLAudioElement | null>(null);
+  const buttonAndPunchAudioRef = useRef<HTMLAudioElement | null>(null);
+  const countdownAudioRef = useRef<HTMLAudioElement | null>(null);
+  const congratulationsAudioRef = useRef<HTMLAudioElement | null>(null);
+  const previousScreenRef = useRef<ScreenState>("landing");
+
+  useEffect(() => {
+    const bgm = new Audio(bgmAudioAsset);
+    bgm.loop = true;
+    bgm.preload = "auto";
+    bgm.volume = 0.45;
+
+    const buttonAndPunch = new Audio(buttonAndPunchAudioAsset);
+    buttonAndPunch.preload = "auto";
+    buttonAndPunch.volume = 0.8;
+
+    const countdown = new Audio(countdownAudioAsset);
+    countdown.preload = "auto";
+    countdown.volume = 0.95;
+
+    const congratulations = new Audio(congratulationsAudioAsset);
+    congratulations.preload = "auto";
+    congratulations.volume = 0.95;
+
+    bgmAudioRef.current = bgm;
+    buttonAndPunchAudioRef.current = buttonAndPunch;
+    countdownAudioRef.current = countdown;
+    congratulationsAudioRef.current = congratulations;
+
+    return () => {
+      for (const audio of [bgm, buttonAndPunch, countdown, congratulations]) {
+        audio.pause();
+        audio.currentTime = 0;
+      }
+      bgmAudioRef.current = null;
+      buttonAndPunchAudioRef.current = null;
+      countdownAudioRef.current = null;
+      congratulationsAudioRef.current = null;
+    };
+  }, []);
+
+  const playAudio = useCallback((audio: HTMLAudioElement | null, restart: boolean): void => {
+    if (audio === null) {
+      return;
+    }
+
+    if (restart) {
+      audio.currentTime = 0;
+    }
+
+    void audio.play().catch(() => {
+      // Ignore blocked autoplay errors until the user interacts.
+    });
+  }, []);
+
+  useEffect(() => {
+    playAudio(bgmAudioRef.current, false);
+  }, [playAudio, screen]);
+
+  useEffect(() => {
+    const previousScreen = previousScreenRef.current;
+
+    if (screen !== previousScreen) {
+      if (screen === "countdown") {
+        playAudio(countdownAudioRef.current, true);
+      }
+
+      if (screen === "scoring") {
+        playAudio(congratulationsAudioRef.current, true);
+      }
+    }
+
+    previousScreenRef.current = screen;
+  }, [playAudio, screen]);
+
+  useEffect(() => {
+    const handleKeydown = (event: KeyboardEvent): void => {
+      if (event.key !== "F11") {
+        return;
+      }
+
+      event.preventDefault();
+
+      if (document.fullscreenElement === null) {
+        void document.documentElement.requestFullscreen().catch(() => {
+          // Ignore fullscreen errors for unsupported environments.
+        });
+        return;
+      }
+
+      void document.exitFullscreen().catch(() => {
+        // Ignore fullscreen errors for unsupported environments.
+      });
+    };
+
+    window.addEventListener("keydown", handleKeydown);
+    return () => {
+      window.removeEventListener("keydown", handleKeydown);
+    };
+  }, []);
 
   useEffect(() => {
     if (screen !== "countdown") {
@@ -104,9 +208,10 @@ function App() {
   }, [roundTime, score, screen]);
 
   const handleStart = useCallback(() => {
+    playAudio(buttonAndPunchAudioRef.current, true);
     setSettingsOpen(false);
     setScreen("instructions");
-  }, []);
+  }, [playAudio]);
 
   const startConfiguredRound = useCallback(() => {
     setScore(0);
@@ -121,18 +226,22 @@ function App() {
   }, [defaultDepth, defaultPunchDistance, timerDuration]);
 
   const handleReadyToFight = useCallback(() => {
+    playAudio(buttonAndPunchAudioRef.current, true);
     startConfiguredRound();
-  }, [startConfiguredRound]);
+  }, [playAudio, startConfiguredRound]);
 
   const handlePlayAgain = useCallback(() => {
+    playAudio(buttonAndPunchAudioRef.current, true);
     setSettingsOpen(false);
     setScreen("landing");
-  }, []);
+  }, [playAudio]);
 
   const handlePunch = useCallback((event: PunchHitEvent) => {
     if (screen !== "live" || roundTime <= 0) {
       return;
     }
+
+    playAudio(buttonAndPunchAudioRef.current, true);
 
     const id = event.hand === "left"
       ? Date.now() + Math.floor(event.x * 1000)
@@ -146,7 +255,7 @@ function App() {
     window.setTimeout(() => {
       setEffects((current) => current.filter((item) => item.id !== id));
     }, 420);
-  }, [roundTime, scorePerPunch, screen]);
+  }, [playAudio, roundTime, scorePerPunch, screen]);
 
   const showGameplayFrame = screen === "countdown" || screen === "fight" || screen === "live";
 
@@ -158,7 +267,10 @@ function App() {
             type="button"
             className="settings-button"
             aria-label="Open game settings"
-            onClick={() => setSettingsOpen(true)}
+            onClick={() => {
+              playAudio(buttonAndPunchAudioRef.current, true);
+              setSettingsOpen(true);
+            }}
           >
             <span aria-hidden="true">⚙</span>
           </button>
@@ -228,7 +340,14 @@ function App() {
                   />
                 </label>
 
-                <button type="button" className="settings-close" onClick={() => setSettingsOpen(false)}>
+                <button
+                  type="button"
+                  className="settings-close"
+                  onClick={() => {
+                    playAudio(buttonAndPunchAudioRef.current, true);
+                    setSettingsOpen(false);
+                  }}
+                >
                   Done
                 </button>
               </section>
